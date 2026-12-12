@@ -1,0 +1,7 @@
+*.zip
+tableau/
+fraud_app/*.rds
+.Rhistory
+.RData
+.Rproj.user/
+*_cache/

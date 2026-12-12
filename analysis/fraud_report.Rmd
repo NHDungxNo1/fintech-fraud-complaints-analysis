@@ -1,0 +1,440 @@
+---
+title: "When Scammers Strike: Fraud Complaints Against Fintechs vs. Banks"
+author: "Vincent Ngo"
+date: "DAT 301 - Fall 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+# Global settings: show code, hide package messages and warnings
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(lubridate)
+```
+
+# Background and Problem Definition
+
+## Background
+
+Nowadays, people rarely use cash. Payment apps like Apple Pay, Zelle, and PayPal have become popular because they are fast, easy to use, and available anywhere on a phone. However, the same features that make these apps convenient also make them attractive to scammers. When someone sends money instantly, it leaves their account within seconds, and unlike a credit card charge, it is often very difficult to get back. Fraud has grown quickly as a result. According to the Federal Trade Commission (FTC), consumers reported losing $15.9 billion to fraud in 2025, up from about $12 billion the year before, and imposter scams alone caused more than $3.5 billion in losses.
+
+One government agency that tracks problems with financial companies is the Consumer Financial Protection Bureau (CFPB). The CFPB is a federal agency that protects consumers in the financial market. When people have a problem with a bank, payment app, or other financial company, they can file a complaint with the CFPB, which sends it to the company for a response and publishes it in a public database. This makes the database a useful tool for studying how fraud affects customers of different financial companies.
+
+## Motivation
+
+As a data science and finance student, I want to become a data scientist at a fintech company, and fraud is one of the biggest problems these companies face. As AI technology grows, scams are becoming more convincing, for example through realistic fake messages or cloned voices. At the same time, data science is one of the best tools for detecting fraud. I wanted to understand how often fraud victims are left without help, and whether some companies handle fraud better than others.
+
+## Dataset
+
+For this project, I use the Consumer Complaint Database from the CFPB, available through the CFPB's public archive at consumerfinance.gov. Each row represents one complaint filed by a consumer against a financial company. I focus on complaints from May 2018 to April 2021, which includes 91,343 complaints about checking and savings accounts and money transfer services after filtering. One limitation is that complaints are submitted voluntarily, so they do not represent every customer and may overrepresent people with serious problems.
+
+## Key Variables
+
+| Variable | Description | Why it matters |
+|----------|-------------|----------------|
+| Date received | When the complaint was filed | Shows how fraud complaints change over time |
+| Product / Sub-product | Type of financial product | Compares payment apps to bank accounts |
+| Issue / Sub-issue | What went wrong | Identifies fraud and scam complaints |
+| Company | Company named in the complaint | Compares individual companies |
+| Company response to consumer | How the complaint was resolved | Shows whether victims got money back |
+| Timely response? | Whether the company responded on time | Measures company responsiveness |
+| Company type *(created)* | Fintech vs. traditional bank | Main comparison group |
+| Fraud type *(created)* | Scam, unauthorized, or not fraud | Separates fraud from other complaints |
+
+## Research Questions
+
+1. Do fintech companies receive a higher share of fraud-related complaints than traditional banks?
+2. Are fraud victims less likely to receive monetary relief than people with other types of complaints?
+3. Did fraud complaints grow faster for fintech companies than for banks after the start of COVID-19 (March 2020)?
+4. Is fraud spread evenly across companies, or is the difference driven by just a few companies?
+
+Through this analysis, I hope to learn whether people who use payment apps face greater fraud risk than bank customers, and whether companies are helping fraud victims. These findings could help consumers choose safer payment methods and show fintech companies where their fraud protection needs to improve.
+
+# Data Wrangling and Cleaning
+
+## Loading the Data
+
+The data come from the CFPB Consumer Complaint Database archive (Export 2: May 2018 - April 2021), downloaded on October 28, 2026 from consumerfinance.gov.
+
+```{r load-data, cache=TRUE}
+# cache=TRUE saves the result so knitting doesn't reload the big file every time
+complaints_raw <- read_csv("CCDB_Export_2_May_2018_through_April_2021.zip")
+
+nrow(complaints_raw)
+count(complaints_raw, Product, sort = TRUE)
+```
+
+**Notes:** The raw data has 1,041,632 complaints and 16 columns. More than half of all complaints (586,714, or about 56%) are about credit reporting, mostly errors on credit reports from Equifax, Experian, and TransUnion. These complaints are not about payments or fraud, so most of the dataset is not relevant to my research questions and needs to be filtered.
+
+## Step 1: Filtering, Selecting, and Renaming Variables
+
+```{r filter-select}
+complaints <- complaints_raw %>%
+  filter(Product %in% c("Checking or savings account",
+                        "Money transfer, virtual currency, or money service")) %>%
+  select(id            = `Complaint ID`,
+         date_received = `Date received`,
+         date_sent     = `Date sent to company`,
+         product       = Product,
+         sub_product   = `Sub-product`,
+         issue         = Issue,
+         sub_issue     = `Sub-issue`,
+         company       = Company,
+         state         = State,
+         submitted_via = `Submitted via`,
+         response      = `Company response to consumer`,
+         timely        = `Timely response?`,
+         narrative     = `Consumer complaint narrative`)
+
+nrow(complaints)
+```
+
+**Notes:**
+
+- **What I changed:** I kept only two products: "Checking or savings account" and "Money transfer, virtual currency, or money service." This reduced the data from 1,041,632 to 91,343 complaints.
+- **Why:** My questions are about fraud in payments and bank accounts, which is where money is sent and stolen. Products like credit reporting, mortgages, and student loans involve different problems, so including them would hide the fraud patterns I want to study.
+- **Dropped columns:** I removed ZIP code (partly masked for privacy, like "182XX"), Tags (mostly empty), and Company public response (the company's own statement, not an outcome). None of these help answer my questions.
+- **Renaming:** The original column names contain spaces and question marks (like `Timely response?`), which require backticks in R. Short names like `timely` and `response` make the code easier to read and less error-prone.
+
+## Step 2: Changing Variable Types
+
+```{r types}
+complaints <- complaints %>%
+  mutate(timely   = timely == "Yes",
+         product  = as.factor(product),
+         response = as.factor(response))
+```
+
+**Notes:** The `timely` column was stored as text ("Yes"/"No"). I converted it to TRUE/FALSE so that `mean(timely)` directly gives the percentage of complaints answered on time. I converted `product` and `response` to factors because they are categories with a fixed set of values, which makes grouping and plotting cleaner.
+
+## Step 3: Handling Missing Values
+
+```{r missing}
+complaints %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "missing")
+
+complaints <- complaints %>%
+  mutate(has_narrative = !is.na(narrative))
+```
+
+**Notes:**
+
+- **What I found:** Four columns have missing values: `narrative` (53,592, about 59% of complaints), `sub_issue` (21,485, about 24%), `state` (7,359, about 8%), and `sub_product` (56). All key columns for my analysis (dates, product, issue, company, response, and timely) have no missing values.
+- **narrative:** Consumers can choose not to publish their story, so a missing narrative is expected. I kept these rows and created `has_narrative` (TRUE/FALSE) instead of deleting them.
+- **sub_issue:** Some issues have no sub-categories, so a missing sub-issue is not an error. I kept these rows. My fraud classification uses both `issue` and `sub_issue`, so complaints like "Fraud or scam" are still identified even without a sub-issue.
+- **state and sub_product:** I kept these rows because I do not use state or sub-product in my main questions. Deleting them would remove valid fraud complaints for no reason.
+
+## Step 4: Creating New Variables
+
+```{r new-vars}
+complaints <- complaints %>%
+  mutate(
+    response_delay = as.numeric(date_sent - date_received),   # days
+    period = if_else(date_received >= as.Date("2020-03-01"),
+                     "After COVID start", "Before COVID"),
+    month = floor_date(date_received, "month"),
+    fraud_type = case_when(
+      str_detect(issue, regex("fraud|scam", ignore_case = TRUE)) |
+        str_detect(sub_issue, regex("fraud|scam", ignore_case = TRUE)) ~ "Scam",
+      str_detect(issue, regex("unauthorized", ignore_case = TRUE)) |
+        str_detect(sub_issue, regex("not authorized|unauthorized", ignore_case = TRUE)) ~ "Unauthorized",
+      TRUE ~ "Not fraud"
+    )
+  )
+
+# Check which labels were classified as fraud
+complaints %>%
+  count(fraud_type, issue, sub_issue, sort = TRUE)
+```
+
+**Notes:**
+
+- **response_delay:** The number of days between when the CFPB received a complaint and when it was sent to the company. It helps check for data errors and shows how quickly complaints reach companies.
+- **period:** Complaints are labeled "Before COVID" or "After COVID start" using March 2020 as the cutoff, when lockdowns began and many people switched to digital payments. This lets me test whether fraud patterns changed during the pandemic.
+- **month:** Each date is rounded down to the first of its month so complaints can be counted per month for the trend analysis.
+- **fraud_type:** The dataset has no fraud column, so I created one by searching the issue and sub-issue labels. Complaints labeled "Fraud or scam" (6,436 complaints) are classified as **Scam**, meaning the consumer was tricked into sending money themselves. Complaints such as "Problem with a lender or other company charging your account" with the sub-issue "Transaction was not authorized" (4,668 complaints) are classified as **Unauthorized**, meaning someone took money without the consumer's permission. All other complaints are **Not fraud**. This split matters because, in general, unauthorized transactions have stronger reimbursement protections than scams where the consumer approved the payment.
+- **Limitation:** Consumers choose their own complaint category, so some scams may be filed as unauthorized and vice versa, and some broad labels may include non-fraud problems.
+
+## Step 5: Joining a Company-Type Lookup Table
+
+```{r company-types}
+company_types <- complaints %>%
+  distinct(company) %>%
+  mutate(company_type = case_when(
+    str_detect(company, regex("paypal|square|block, inc|coinbase|chime",
+                              ignore_case = TRUE)) ~ "Fintech",
+    str_detect(company, regex("jpmorgan|bank of america|wells fargo|citibank|capital one|u\\.s\\. bancorp|pnc|truist|td bank",
+                              ignore_case = TRUE)) ~ "Traditional bank",
+    TRUE ~ "Other"
+  ))
+
+complaints <- complaints %>%
+  left_join(company_types, by = "company")
+
+# Verify the matches
+complaints %>%
+  count(company_type, company, sort = TRUE)
+```
+
+**Notes:**
+
+- **Definitions:** I defined "fintech" as app-based, technology-first financial companies without traditional bank branches: PayPal, Block (Cash App), Coinbase, and Chime. "Traditional banks" are large branch-based banks: Bank of America, JPMorgan Chase, Wells Fargo, PNC, Citibank, Capital One, U.S. Bancorp, Truist, and TD Bank.
+- **Why a lookup table:** The dataset has 638 different company names and no company-type column. I created a small table that assigns each company a type, then joined it to the complaints with `left_join()`. This keeps the classification in one place, so it is easy to check and change.
+- **Data quality issue:** Chime appears under two different names ("Chime Financial Inc" and "Chime Inc."). My pattern matching grouped both as fintech, but this shows how inconsistent company names can be in real data.
+- **Results and the "Other" group:** The fintech group has about 10,417 complaints, mostly from PayPal (6,433) and Block (2,012). All remaining companies, such as smaller banks and money transfer services, are labeled "Other" and excluded from the fintech vs. bank comparisons. Some fintech accounts may also be filed under a partner bank's name, so a few fintech complaints could be missing from my fintech group.
+
+## Step 6: Unusual or Problematic Observations
+
+```{r problems}
+sum(duplicated(complaints$id))                  # duplicate complaints
+complaints %>% filter(response_delay < 0) %>% nrow()   # impossible dates
+summary(complaints$response_delay)              # extreme delays
+complaints %>% count(response)                  # unresolved complaints
+```
+
+**Notes:**
+
+- **Duplicates:** There are no duplicate complaint IDs, so no rows needed to be removed.
+- **Impossible dates:** No complaint was sent to a company before the CFPB received it (no negative delays).
+- **Extreme delays:** Most complaints are sent to the company the same day (median = 0 days, mean = 1.8 days), but the maximum is 1,331 days, which is extremely unusual. I kept these rows because my questions focus on fraud type and outcome, not delay, and the dates themselves are valid. I note this as an unusual observation.
+- **Unresolved complaints:** All complaints in this export are closed. Most were "Closed with explanation" (72,067), 15,199 were "Closed with monetary relief," 3,967 were "Closed with non-monetary relief," and 110 received an "Untimely response." Because there are no "In progress" complaints, all outcomes are known and can be used in the monetary relief analysis.
+
+## Step 7: Grouping and Summarizing
+
+```{r summaries}
+monthly <- complaints %>%
+  filter(company_type != "Other") %>%
+  group_by(month, company_type) %>%
+  summarise(total = n(),
+            fraud = sum(fraud_type != "Not fraud"),
+            fraud_share = fraud / total,
+            .groups = "drop")
+
+company_summary <- complaints %>%
+  group_by(company, company_type) %>%
+  summarise(complaints  = n(),
+            fraud_share = mean(fraud_type != "Not fraud"),
+            timely_rate = mean(timely),
+            .groups = "drop") %>%
+  filter(complaints >= 100) %>%
+  arrange(desc(fraud_share))
+
+head(company_summary, 10)
+```
+
+**Notes:** I created two summary tables that feed the analysis. The `monthly` table counts total and fraud complaints for each month and company type, which is used for the trend analysis in Question 3. The `company_summary` table shows each company's number of complaints, fraud share, and on-time response rate. I only kept companies with at least 100 complaints, because a company with only a few complaints could show a misleading fraud share like 0% or 100% by chance.
+
+## Summary of Cleaning Steps
+
+| Step | Rows remaining | Reason |
+|------|---------------:|--------|
+| Raw data | 1,041,632 | Export 2 (May 2018 - Apr 2021) |
+| Keep 2 products | 91,343 | Focus on bank account and money transfer complaints |
+| Remove duplicates | 91,343 | No duplicate complaint IDs found |
+| Remove impossible dates | 91,343 | No negative response delays found |
+| Final dataset | 91,343 | 13 selected columns + 5 created variables |
+
+# Exploratory Data Analysis
+
+Each question below follows the same structure: the question, the analysis, the evidence, and my interpretation. Companies classified as "Other" are excluded so the comparison is fintech vs. traditional bank.
+
+## Question 1: Do fintechs receive a higher share of fraud complaints than banks?
+
+**Analysis:** I computed the share of each company type's complaints that were scams, unauthorized transactions, or not fraud. I compare *shares* rather than counts because banks have many more complaints overall.
+
+```{r q1}
+q1 <- complaints %>%
+  filter(company_type != "Other") %>%
+  count(company_type, fraud_type) %>%
+  group_by(company_type) %>%
+  mutate(share = n / sum(n)) %>%
+  ungroup()
+
+q1
+
+ggplot(q1, aes(x = company_type, y = share, fill = fraud_type)) +
+  geom_col() +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_manual(values = c("Not fraud" = "grey75",
+                               "Scam" = "#8C1D40",
+                               "Unauthorized" = "#FFC627")) +
+  labs(title = "Share of Complaints by Type: Fintechs vs. Traditional Banks",
+       subtitle = "CFPB complaints, May 2018 - April 2021",
+       x = "Company type", y = "Share of complaints",
+       fill = "Complaint type") +
+  theme_minimal()
+```
+
+**Evidence and interpretation:** About **36% of fintech complaints are about fraud** (20% scams and 16% unauthorized transactions), compared with only **about 13% of traditional bank complaints** (7% scams and 6% unauthorized). In other words, a fintech complaint is almost **three times as likely** to involve fraud as a bank complaint. Scams make up the largest part of the gap: fintech customers report scams about three times as often as bank customers. One explanation is that payment apps are built to send money to other people instantly, which is exactly what scammers need. Bank complaints, on the other hand, are spread across many everyday account issues like deposits, fees, and closing accounts.
+
+## Question 2: Are fraud victims less likely to receive monetary relief?
+
+**Analysis:** I calculated the percentage of complaints closed with monetary relief for each complaint type and company type. (The filter for "In progress" complaints is included as a safeguard, but this export has none.)
+
+```{r q2}
+q2 <- complaints %>%
+  filter(company_type != "Other", response != "In progress") %>%
+  group_by(company_type, fraud_type) %>%
+  summarise(relief_rate = mean(response == "Closed with monetary relief"),
+            n = n(), .groups = "drop")
+
+q2
+
+ggplot(q2, aes(x = fraud_type, y = company_type, fill = relief_rate)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = paste0(scales::percent(relief_rate, accuracy = 0.1),
+                               "\n(n = ", n, ")")),
+            color = "black") +
+  scale_fill_gradient(low = "#FFF3E0", high = "#8C1D40",
+                      labels = scales::percent) +
+  labs(title = "Monetary Relief Rate by Complaint Type and Company Type",
+       subtitle = "Percent of resolved complaints where the consumer received money back",
+       x = "Complaint type", y = "Company type", fill = "Relief rate") +
+  theme_minimal()
+```
+
+**Evidence and interpretation:** At traditional banks, the type of fraud makes a huge difference. Victims of **unauthorized transactions received money back 28.4% of the time**, but **scam victims only 8.2% of the time**, about 3.5 times less. Scam victims at banks were even less likely to get money back than customers with non-fraud complaints (20.8%). This matches the difference between unauthorized and authorized payments: when the consumer approved the payment themselves, banks usually treat it as a valid transaction, even if the consumer was tricked.
+
+The pattern is different and surprising at fintechs. The gap between scams (14.9%) and unauthorized transactions (17.3%) is much smaller, and fintech scam victims were actually **more likely to get money back than bank scam victims** (14.9% vs. 8.2%). However, fintechs gave monetary relief less often for non-fraud complaints (8.8% vs. 20.8% at banks). Overall, scam victims who sent the money themselves are among the least likely to be reimbursed, especially at traditional banks.
+
+## Question 3: Did fraud complaints grow faster for fintechs after COVID-19 began?
+
+**Analysis:** I counted fraud complaints (scams + unauthorized) per month for each company type. Because the "before" period (22 months) is longer than the "after" period (14 months), I compare the **average per month** instead of totals.
+
+```{r q3}
+q3_monthly <- complaints %>%
+  filter(company_type != "Other", fraud_type != "Not fraud") %>%
+  count(month, company_type)
+
+ggplot(q3_monthly, aes(x = month, y = n, color = company_type)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = as.Date("2020-03-01"), linetype = "dashed") +
+  annotate("text", x = as.Date("2020-03-01"), y = max(q3_monthly$n),
+           label = " COVID-19 begins", hjust = 0, size = 3.5) +
+  scale_color_manual(values = c("Fintech" = "#8C1D40",
+                                "Traditional bank" = "#FFC627")) +
+  labs(title = "Monthly Fraud Complaints: Fintechs vs. Traditional Banks",
+       x = "Month", y = "Number of fraud complaints",
+       color = "Company type") +
+  theme_minimal()
+
+# Average fraud complaints per month, before vs. after
+complaints %>%
+  filter(company_type != "Other", fraud_type != "Not fraud") %>%
+  count(company_type, period) %>%
+  mutate(months = if_else(period == "Before COVID", 22, 14),
+         per_month = round(n / months, 1)) %>%
+  select(company_type, period, per_month) %>%
+  pivot_wider(names_from = period, values_from = per_month) %>%
+  mutate(pct_change = scales::percent(
+    (`After COVID start` - `Before COVID`) / `Before COVID`))
+```
+
+**Evidence and interpretation:** Fintech fraud complaints grew much faster than bank fraud complaints. Before COVID-19, fintechs averaged 61.4 fraud complaints per month, and after March 2020 they averaged 171.7, an increase of **180%**. For traditional banks, the average rose from 152.9 to 225.7, an increase of only **48%**. In other words, fintech fraud complaints grew almost **four times faster** than bank fraud complaints after the pandemic began.
+
+The line graph shows two important patterns. First, fintech fraud complaints were **already rising before COVID-19**, roughly doubling from mid-2018 to late 2019, so the pandemic accelerated a trend that had already started. Second, right after March 2020, fintech fraud complaints jumped from under 100 per month to about 220 by mid-2020, briefly **matching the banks**, even though the banks in this study have about five times as many total complaints. A likely explanation is that lockdowns pushed many people to use payment apps for the first time, which gave scammers more potential victims. Bank fraud complaints also rose later, especially from late 2020 into 2021.
+
+## Question 4: Is fraud spread evenly across companies, or driven by a few?
+
+**Analysis:** For each company with at least 100 complaints, I calculated the share of complaints that were fraud, then compared the distribution across company types.
+
+```{r q4}
+q4 <- company_summary %>%
+  filter(company_type != "Other")
+
+ggplot(q4, aes(x = company_type, y = fraud_share)) +
+  geom_boxplot(fill = "#FFF3E0", outlier.shape = NA) +
+  geom_jitter(width = 0.1, size = 2, color = "#8C1D40") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Fraud Share per Company, by Company Type",
+       subtitle = "Each dot is one company with at least 100 complaints",
+       x = "Company type", y = "Share of complaints that are fraud") +
+  theme_minimal()
+
+q4 %>% arrange(desc(fraud_share))
+```
+
+**Evidence and interpretation:** The difference between fintechs and banks is not caused by just one company. **Every fintech has a higher fraud share than every traditional bank.** The lowest fintech, Chime (18.1%), is still above the highest bank, Wells Fargo (17.2%). The banks are tightly grouped between 7.9% (PNC) and 17.2% (Wells Fargo), which suggests that large banks face similar fraud levels. Fintechs vary much more: **Block (Cash App) stands out at 55.8%**, meaning more than half of its complaints are about fraud, followed by PayPal (33.7%), Coinbase (25.9%), and Chime (18.1%). Interestingly, almost every company responded on time to over 98% of complaints, so the differences are about *what* customers complain about, not how quickly companies respond. Wells Fargo had the lowest on-time rate (93.6%). One limitation is that there are only four fintech companies, so the fintech box is based on very few companies and should be interpreted with caution.
+
+## Interactive Version (Optional)
+
+```{r interactive}
+# Run install.packages("plotly") once in the console before knitting
+library(plotly)
+
+p <- ggplot(q3_monthly, aes(x = month, y = n, color = company_type)) +
+  geom_line() +
+  labs(title = "Monthly Fraud Complaints (Interactive)",
+       x = "Month", y = "Number of fraud complaints", color = "Company type") +
+  theme_minimal()
+
+ggplotly(p)
+```
+
+# Data Visualization
+
+This report includes four different visualization types, each placed with the question it answers:
+
+| Chart type | Question | What it shows |
+|------------|----------|---------------|
+| Stacked bar chart | Q1 | Share of complaints that are fraud, by company type |
+| Heatmap | Q2 | Monetary relief rate by complaint type and company type |
+| Line graph | Q3 | Monthly fraud complaints before and after COVID-19 |
+| Boxplot | Q4 | Variation in fraud share across companies |
+
+An interactive version of the line graph is also included.
+
+# Conclusions
+
+**Major findings**
+
+- **Fraud is a much bigger part of the fintech experience.** About 36% of fintech complaints involve fraud, compared with about 13% at traditional banks. When something goes wrong with a payment app, it is almost three times as likely to be fraud. This answers Research Question 1: yes, fintechs receive a much higher share of fraud complaints.
+
+- **The type of fraud decides whether victims get their money back.** At banks, victims of unauthorized transactions received monetary relief 28.4% of the time, but scam victims only 8.2% of the time. This answers Research Question 2: scam victims, who sent the money themselves, are among the least likely to be reimbursed.
+
+- **Being tricked is treated very differently from being robbed.** The data supports the idea that companies treat authorized payments as valid, even when the customer was deceived. This is a gap in consumer protection, because from the victim's point of view, the money is lost either way.
+
+- **Fintechs handle scams differently than banks.** Fintech scam victims received relief more often than bank scam victims (14.9% vs. 8.2%), and the gap between scams and unauthorized transactions was much smaller at fintechs. This was unexpected and suggests fintechs may take more responsibility for scams on their platforms, or that their customers file different kinds of scam complaints.
+
+- **COVID-19 accelerated a fraud trend that had already started.** Fintech fraud complaints were already rising in 2019, then jumped sharply after March 2020 and briefly matched the banks. Average monthly fintech fraud complaints grew 180% after COVID began, compared with 48% at banks. This answers Research Question 3: fraud complaints grew faster for fintechs after COVID-19 began, likely because lockdowns pushed many new users onto payment apps.
+
+- **The pattern holds across every company, not just one.** This answers Research Question 4: every fintech had a higher fraud share than every bank. This means the difference is likely connected to how payment apps work, not just to one poorly managed company.
+
+**Possible explanations**
+
+- Payment apps are designed to send money to other people instantly, which is exactly what scammers need.
+- Banks handle many types of everyday problems (deposits, fees, account closures), so fraud is a smaller share of their complaints.
+- New users who joined payment apps during the pandemic may have been less familiar with common scams.
+
+**Limitations**
+
+- Complaints are voluntary, so they do not represent all customers, and people with serious problems may be more likely to complain.
+- Consumers choose their own complaint category, so some scams may be labeled as unauthorized transactions and vice versa.
+- The fintech group includes only four companies, mostly PayPal and Block (Cash App), so results mainly reflect those companies. Coinbase is a crypto exchange, which is a different business than a payment app.
+- Some fintech accounts may be listed under a partner bank's name, so a few fintech complaints may be missing from my fintech group.
+- The data ends in April 2021, so it does not show the record fraud losses reported in more recent years.
+- Complaint counts are not adjusted for the number of customers, so I compare shares within each group rather than total fraud risk.
+
+**Future work**
+
+- Use newer CFPB data (2021-2026) to see if these patterns continued.
+- Analyze the complaint narratives with text mining to classify scams more accurately than the consumer-chosen labels.
+- Build a model to predict which complaints are fraud-related, a common task for fintech data scientists.
+- Compare complaint counts to each company's number of customers to estimate fraud risk per user.
+
+**Personal takeaway**
+
+- **What this means for consumers:** Payment apps are convenient, but they do not protect you the same way a credit card does. If someone asks you to send money, even someone who seems to be family, it is worth calling them first, because once you send it yourself, getting it back is very unlikely.
+
+- **What I learned as a future data scientist:** This project showed me that cleaning and defining the data (like deciding what counts as "fraud" or "fintech") is just as important as making charts. It also showed me that fraud is one of the biggest problems fintech companies need to solve, and I want to be one of the data scientists who helps protect customers from it.
+
+# References
+
+Consumer Financial Protection Bureau. *Consumer Complaint Database Narratives Archive.* https://www.consumerfinance.gov/foia-requests/foia-electronic-reading-room/cfpb-consumer-complaint-database-narratives-archive/
+
+Federal Trade Commission. (2026). *Prepared statement on the rising scam economy, before the Joint Economic Committee.* https://www.ftc.gov/system/files/ftc_gov/pdf/ftc-testimony-jec-hearing-on-the-rising-scam-economy.pdf
